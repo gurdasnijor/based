@@ -85,6 +85,9 @@ class SessionLostError extends Error {
 }
 
 export interface ServerOptions {
+  hostname?: string;
+  /** Personal browser entry point; desktop launches provide the token through the shell. */
+  browserLogin?: boolean;
   port?: number;
   token?: string;
   staticDir?: string;
@@ -286,13 +289,21 @@ export function startServer(opts: ServerOptions = {}): RunningServer {
   }
 
   const server = Bun.serve({
-    hostname: "127.0.0.1",
+    hostname: opts.hostname ?? "127.0.0.1",
     port: opts.port ?? 0,
     idleTimeout: 0,
     async fetch(req, srv) {
       const url = new URL(req.url);
       const path = url.pathname;
 
+      if (opts.browserLogin && path === "/") {
+        const credentials = Buffer.from(`based:${token}`).toString("base64");
+        if (req.headers.get("authorization") !== `Basic ${credentials}`) {
+          return new Response("Sign in to Based", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Based", charset="UTF-8"' } });
+        }
+        // The UI already accepts a session token in the fragment from the desktop shell.
+        return new Response(null, { status: 302, headers: { location: `/app#token=${encodeURIComponent(token)}&sid=${crypto.randomUUID()}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+      }
       if (!path.startsWith("/api/")) return serveStatic(opts.staticDir, path);
       if (!authorized(req, url)) return json({ error: "Unauthorized" }, 401);
 

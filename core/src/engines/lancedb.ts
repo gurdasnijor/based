@@ -66,6 +66,7 @@ export const LANCEDB_ENGINE: EngineDescriptor = {
         secretLabel: null,
         note: "Local LanceDB folders get a SQL editor (DuckDB with the Lance extension) plus vector, full-text, and hybrid search through Ask Capi.",
       },
+      { id: "lancedb-catalog", label: "Server Lance catalog", secretLabel: null, note: "Browse the Lance catalog configured on this server." },
       {
         id: "lancedb-cloud",
         label: "LanceDB Cloud",

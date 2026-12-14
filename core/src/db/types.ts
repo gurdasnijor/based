@@ -10,6 +10,7 @@ export type AuthType =
   | "service-principal"
   // LanceDB: cloud connects with uri (db://slug) + apiKey (via the secret channel) + region;
   // local connects with uri = a filesystem directory and needs no secret.
+  | "lancedb-catalog"
   | "lancedb-cloud"
   | "lancedb-local"
   // Snowflake authenticates itself (no Azure credential): password and key-pair both ride the

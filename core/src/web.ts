@@ -1,0 +1,19 @@
+import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { startServer } from "./server";
+import { openDb } from "./storage/db";
+import { ConnectionStore } from "./storage/connections";
+
+const staticDir = resolve(import.meta.dir, "../../ui/dist");
+if (!existsSync(resolve(staticDir, "index.html"))) throw new Error("Build the browser UI with bun run build:ui first.");
+if (!process.env.BASED_TOKEN || process.env.BASED_TOKEN === "dev") throw new Error("Set BASED_TOKEN to a private access token.");
+if (process.env.BASED_LANCE_URI) {
+  const db = openDb();
+  try {
+    const store = new ConnectionStore(db);
+    if (!store.get("server-catalog")) store.save({ id: "server-catalog", name: "Vault", engine: "lancedb", database: "", authType: "lancedb-catalog", settings: {} });
+  } finally { db.close(); }
+}
+const hostname = process.env.BASED_HOST ?? "127.0.0.1";
+const server = startServer({ browserLogin: true, staticDir, hostname, port: Number(process.env.BASED_PORT ?? 7042), token: process.env.BASED_TOKEN });
+console.log(`Based web is listening on ${hostname}:${server.port}`);

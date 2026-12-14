@@ -40,6 +40,7 @@ export function createCredential(cfg: ConnectionConfig, getSecret: SecretProvide
     case "sql-login":
     // LanceDB auth types never reach the MSSQL credential path.
     case "lancedb-cloud":
+    case "lancedb-catalog":
     case "lancedb-local":
     // Snowflake authenticates itself in its own adapter (password / JWT key-pair / external
     // browser). No Azure credential is involved, so this returns null the same way sql-login does.

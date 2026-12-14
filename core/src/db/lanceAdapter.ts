@@ -65,13 +65,13 @@ export class LanceDbAdapter implements DatabaseAdapter {
   // storage but cannot reach LanceDB Cloud, so only local connections advertise sql.
   get capabilities(): EngineCapabilities {
     return {
-      sql: !this.isCloud(),
+      sql: !this.isCloud() && !this.isCatalog(),
       search: true,
       write: false,
       // Rows stay read-only, but local connections can create empty tables (and base-folder
       // sub-databases) — BASED-LANCE-CREATE-TABLE. Cloud supports it in the SDK but is untestable
       // here, so it stays off until someone can verify it.
-      createTable: !this.isCloud(),
+      createTable: !this.isCloud() && !this.isCatalog(),
       // Lance is an unordered engine (readTablePage has no stable ORDER BY) — no server-side
       // sort browse (BASED-TABLE-ORDERBY). Filtering is a different question: a `where` predicate
       // needs no ordering, and it is the ONLY way to narrow rows on a cloud connection.
@@ -130,6 +130,10 @@ export class LanceDbAdapter implements DatabaseAdapter {
     this.statusCb?.(status, detail);
   }
 
+  private isCatalog(): boolean {
+    return this.cfg.authType === "lancedb-catalog";
+  }
+
   private isCloud(): boolean {
     return this.cfg.authType === "lancedb-cloud" || (settingStr(this.cfg, "uri")?.startsWith("db://") ?? false);
   }
@@ -137,7 +141,18 @@ export class LanceDbAdapter implements DatabaseAdapter {
   async connect(): Promise<void> {
     this.emitStatus("connecting");
     try {
-      if (this.isCloud()) {
+      if (this.isCatalog()) {
+        const root = process.env.BASED_LANCE_URI;
+        if (!root) throw new Error("Set BASED_LANCE_URI on the server to browse a directory catalog.");
+        const catalog = await lancedb.connectNamespace("dir", { root }, { readConsistencyInterval: 0 });
+        this.conn = catalog;
+        this.baseFolderDbs = new Map();
+        for await (const folder of catalog.listNamespaces()) {
+          const tables: string[] = [];
+          for await (const name of catalog.listTables([folder])) tables.push(name);
+          this.baseFolderDbs.set(folder, { conn: catalog, tables });
+        }
+      } else if (this.isCloud()) {
         const uri = settingStr(this.cfg, "uri");
         if (!uri) throw new Error("LanceDB cloud connection requires a db:// URI");
         const apiKey = this.getSecret(this.cfg.id) ?? undefined;
@@ -274,7 +289,7 @@ export class LanceDbAdapter implements DatabaseAdapter {
     if (schema) {
       const entry = this.baseFolderDbs.get(schema);
       if (!entry) throw new Error(`Unknown LanceDB folder: ${schema}`);
-      return entry.conn.openTable(name);
+      return entry.conn.openTable(name, this.isCatalog() ? [schema] : []);
     }
     const matches = [...this.baseFolderDbs.entries()].filter(([, entry]) => entry.tables.includes(name));
     if (matches.length === 0) throw new Error(`Table "${name}" not found in any LanceDB folder under the base directory.`);
@@ -282,7 +297,8 @@ export class LanceDbAdapter implements DatabaseAdapter {
       const folders = matches.map(([folder]) => folder).join(", ");
       throw new Error(`Table "${name}" exists in multiple folders (${folders}); open it via the Object Explorer to disambiguate.`);
     }
-    return matches[0]![1].conn.openTable(name);
+    const [folder, entry] = matches[0]!;
+    return entry.conn.openTable(name, this.isCatalog() ? [folder] : []);
   }
 
   async listDatabases(): Promise<string[]> {
@@ -809,7 +825,7 @@ export class LanceDbAdapter implements DatabaseAdapter {
   /** The DuckDB bridge for this connection, created lazily on first SQL/LSP use. Throws on cloud
    *  configs and before connect() has resolved the local directory + base-folder layout. */
   requireSqlBridge(): LanceSqlBridge {
-    if (this.isCloud()) throw new Error("LanceDB Cloud connections have no SQL surface.");
+    if (!this.capabilities.sql) throw new Error("SQL is available on local directories.");
     if (!this.localDir) throw new Error("Not connected");
     this.sqlBridge ??= new LanceSqlBridge(
       { dir: this.localDir, folders: this.baseFolderDbs ? [...this.baseFolderDbs.keys()] : null },
@@ -828,6 +844,7 @@ export class LanceDbAdapter implements DatabaseAdapter {
   // never overwrites). Never from seed rows: row inference maps every JS number to Float64 and
   // errors on dates, and with no delete in this build a junk seed row would be permanent.
   async createTable(spec: { name: string; folder?: string; columns: LanceColumnSpec[] }): Promise<{ columns: TableColumn[] }> {
+    if (this.isCatalog()) throw new Error("The server catalog is read-only.");
     if (this.isCloud()) throw new Error("Creating tables on LanceDB Cloud is not supported in this build.");
     const name = spec.name?.trim();
     if (!name) throw new Error("Table name is required.");
