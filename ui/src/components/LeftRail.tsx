@@ -218,6 +218,7 @@ function ConnectionSelector() {
 }
 
 export function LeftRail() {
+  const [showIngestionTables, setShowIngestionTables] = useState(false);
   const databases = useStore((s) => s.databases);
   const database = useStore((s) => s.database);
   const schemas = useStore((s) => s.schemas);
@@ -390,8 +391,14 @@ export function LeftRail() {
           localStorage.setItem(RAIL_VIEW_KEY, v);
         }}
       />
+      {railView === "objects" && activeConn?.authType === "lancedb-catalog" && (
+        <label className="flex items-center gap-2 px-3 py-1 text-muted text-[length:var(--fs-sm)]">
+          <input type="checkbox" checked={showIngestionTables} onChange={(e) => setShowIngestionTables(e.target.checked)} />
+          Show ingestion tables
+        </label>
+      )}
       <div className="flex-1 min-h-0 border-t border-line-soft">
-        {railView === "objects" ? <ObjectExplorer /> : <HistoryPanel />}
+        {railView === "objects" ? <ObjectExplorer hideIngestionTables={activeConn?.authType === "lancedb-catalog" && !showIngestionTables} /> : <HistoryPanel />}
       </div>
     </aside>
   );

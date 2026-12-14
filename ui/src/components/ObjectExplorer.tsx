@@ -16,7 +16,7 @@ const GROUPS: Array<{ type: DbObjectType; label: string; glyph: string }> = [
 
 const keyOf = (o: DbObject) => `${o.type}:${o.schema}.${o.name}`;
 
-export function ObjectExplorer() {
+export function ObjectExplorer({ hideIngestionTables }: { hideIngestionTables: boolean }) {
   const objects = useStore((s) => s.objects);
   const schemaFilter = useStore((s) => s.schemaFilter);
   const openTableTab = useStore((s) => s.openTableTab);
@@ -48,15 +48,18 @@ export function ObjectExplorer() {
   const groups = typed ? GROUPS : GROUPS.filter((g) => g.type === "table");
 
   const grouped = useMemo(() => {
-    const filtered = namespaced && schemaFilter ? objects.filter((o) => o.schema === schemaFilter) : objects;
     const map = new Map<DbObjectType, DbObject[]>();
     for (const g of groups) map.set(g.type, []);
-    for (const o of filtered) map.get(o.type)?.push(o);
+    for (const o of objects) {
+      if (schemaFilter && o.schema !== schemaFilter) continue;
+      if (hideIngestionTables && o.type === "table" && o.name.startsWith("_dlt_")) continue;
+      map.get(o.type)?.push(o);
+    }
     return map;
-  }, [objects, schemaFilter, namespaced, groups]);
+  }, [objects, schemaFilter, hideIngestionTables, groups]);
 
   const displayName = (o: DbObject) =>
-    namespaced ? (schemaFilter ? o.name : `${o.schema}.${o.name}`) : o.schema ? `${o.schema}/${o.name}` : o.name;
+    schemaFilter || !o.schema ? o.name : `${o.schema}${namespaced ? "." : "/"}${o.name}`;
 
   const selectedObjects = useMemo(() => {
     const out: DbObject[] = [];
