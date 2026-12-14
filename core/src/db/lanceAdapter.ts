@@ -425,33 +425,18 @@ export class LanceDbAdapter implements DatabaseAdapter {
   async readTablePage(
     schema: string,
     table: string,
-    opts: { offset: number; limit: number; where?: string; columns?: string[] },
+    opts: { offset: number; limit: number; where?: string },
   ): Promise<TablePage> {
     const t = await this.resolveTable(table, schema || undefined);
     try {
-      const allColumns = await this.columnsFor(schema, table, t);
-      const columns = opts.columns?.length ? opts.columns.map((name) => {
-        const column = allColumns.find((item) => item.name === name);
-        if (!column) throw new Error(`Unknown column "${name}" on ${table}`);
-        return column;
-      }) : allColumns;
+      const columns = await this.columnsFor(schema, table, t);
       const limit = Math.min(Math.max(1, Math.floor(opts.limit)), this.rowCap);
       const offset = Math.max(0, Math.floor(opts.offset));
       let q = t.query();
       if (opts.where) q = q.where(opts.where);
-      if (opts.columns?.length) q = q.select(opts.columns);
       const records = await q.offset(offset).limit(limit).toArray();
       const rows = this.serializeRecords(records, columns);
       return { columns, rows, orderBy: [] };
-    } finally {
-      t.close();
-    }
-  }
-
-  async latestTableVersion(schema: string, table: string): Promise<{ version: number; timestamp: Date } | undefined> {
-    const t = await this.resolveTable(table, schema);
-    try {
-      return (await t.listVersions()).at(-1);
     } finally {
       t.close();
     }
