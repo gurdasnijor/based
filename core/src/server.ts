@@ -162,6 +162,27 @@ export function startServer(opts: ServerOptions = {}): RunningServer {
     return [created];
   }
 
+  const chatBase = process.env.BASED_CHAT_BASE_URL;
+  const chatModel = process.env.BASED_CHAT_MODEL;
+  if (chatBase || chatModel) {
+    if (!chatBase || !chatModel) throw new Error("Set both BASED_CHAT_BASE_URL and BASED_CHAT_MODEL");
+    const existing = ensureAiProfiles();
+    if (!aiProfiles.get("server-chat")) {
+      const profile = aiProfiles.save({ id: "server-chat", name: process.env.BASED_CHAT_NAME || "Server chat",
+        kind: "openai-compatible", baseUrl: chatBase, model: chatModel, hasKey: Boolean(process.env.BASED_GATEWAY_API_KEY) });
+      if (existing.length === 0) settings.save({ activeAiProfileId: profile.id });
+    }
+  }
+
+  function chatKey(id: string | undefined, kind: ProviderKind, baseUrl: string): string | null {
+    if (!id) return null;
+    const saved = aiProfiles.get(id);
+    if (!saved || kind !== saved.kind || baseUrl !== saved.baseUrl) return null;
+    const local = getAiKey(id);
+    return local ?? (id === "server-chat" && kind === "openai-compatible" && baseUrl === chatBase
+      ? process.env.BASED_GATEWAY_API_KEY ?? null : null);
+  }
+
   function activeAiProfile(): AiProfile {
     const list = ensureAiProfiles();
     if (list.length === 0) {
@@ -615,7 +636,7 @@ export function startServer(opts: ServerOptions = {}): RunningServer {
       let profile: AiProfile;
       try {
         profile = activeAiProfile();
-        model = resolveModel(profile, getAiKey(profile.id));
+        model = resolveModel(profile, chatKey(profile.id, profile.kind, profile.baseUrl));
       } catch (err) {
         return json({ error: err instanceof Error ? err.message : String(err) }, 400);
       }
@@ -753,7 +774,7 @@ export function startServer(opts: ServerOptions = {}): RunningServer {
         if (apiKey === "") deleteAiKey(saved.id);
         else setAiKey(saved.id, apiKey);
       }
-      const hasKey = getAiKey(saved.id) != null;
+      const hasKey = chatKey(saved.id, saved.kind, saved.baseUrl) != null;
       return json(aiProfiles.save({ ...saved, hasKey }));
     }
     const aiProfileMatch = path.match(/^\/api\/ai-profiles\/([^/]+)$/);
@@ -766,7 +787,7 @@ export function startServer(opts: ServerOptions = {}): RunningServer {
     // Traces: BASED-AI-MODEL-PICKER. POST so a typed-in key never lands in a URL.
     if (path === "/api/ai-profiles/models" && method === "POST") {
       const body = (await req.json()) as { kind: ProviderKind; baseUrl?: string; apiKey?: string; profileId?: string };
-      const key = body.apiKey || (body.profileId ? getAiKey(body.profileId) : null);
+      const key = body.apiKey || chatKey(body.profileId, body.kind, body.baseUrl ?? "");
       try {
         return json({ models: await listProviderModels(body.kind, body.baseUrl ?? "", key) });
       } catch (err) {
@@ -776,7 +797,7 @@ export function startServer(opts: ServerOptions = {}): RunningServer {
     if (path === "/api/ai-profiles/active/status" && method === "GET") {
       const list = ensureAiProfiles();
       const p = list.length === 0 ? null : activeAiProfile();
-      return json(await agentReadiness(p, p ? getAiKey(p.id) : null));
+      return json(await agentReadiness(p, p ? chatKey(p.id, p.kind, p.baseUrl) : null));
     }
     if (path === "/api/ai-profiles/active" && method === "POST") {
       const { id } = (await req.json()) as { id: string };
@@ -812,6 +833,7 @@ export function startServer(opts: ServerOptions = {}): RunningServer {
     if (path === "/api/reranker-profiles" && method === "POST") {
       const body = (await req.json()) as RerankerProfileInput;
       const { apiKey, ...meta } = body;
+      if (meta.id && meta.id === rerankerProfiles.hosted?.id) return json({ error: "Server-managed reranker profile" }, 403);
       const saved = rerankerProfiles.save(meta);
       if (apiKey != null) {
         if (apiKey === "") deleteRerankerKey(saved.id);
@@ -822,6 +844,7 @@ export function startServer(opts: ServerOptions = {}): RunningServer {
     }
     const rerankProfileMatch = path.match(/^\/api\/reranker-profiles\/([^/]+)$/);
     if (rerankProfileMatch && method === "DELETE") {
+      if (rerankProfileMatch[1] === rerankerProfiles.hosted?.id) return json({ error: "Server-managed reranker profile" }, 403);
       rerankerProfiles.delete(rerankProfileMatch[1]!);
       deleteRerankerKey(rerankProfileMatch[1]!);
       // BASED-LANCE-CONN-DEFAULT-PROFILES: a deleted profile stops being any connection's default.
@@ -1325,7 +1348,7 @@ export function startServer(opts: ServerOptions = {}): RunningServer {
     let profile: AiProfile;
     try {
       profile = activeAiProfile();
-      model = resolveModel(profile, getAiKey(profile.id));
+      model = resolveModel(profile, chatKey(profile.id, profile.kind, profile.baseUrl));
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }

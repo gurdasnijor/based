@@ -1,7 +1,7 @@
 // Traces: BASED-LANCE-EMBED-PROFILES
 import type { Database } from "bun:sqlite";
 
-const SERVER_PROFILE_ID = "server-embedding";
+import { hostedSearchProfile } from "./hostedSearchProfile";
 
 export interface EmbeddingProfile {
   managed?: boolean;
@@ -28,16 +28,9 @@ export interface EmbeddingProfileInput extends Omit<EmbeddingProfile, "id" | "ha
 }
 
 export class EmbeddingProfileStore {
-  readonly hosted?: EmbeddingProfile;
+  readonly hosted: EmbeddingProfile | undefined = hostedSearchProfile("EMBEDDING");
 
-  constructor(private readonly db: Database) {
-    const { BASED_EMBEDDING_BASE_URL: baseUrl, BASED_EMBEDDING_MODEL: model } = process.env;
-    if (!baseUrl && !model) return;
-    if (!baseUrl || !model) throw new Error("Set both BASED_EMBEDDING_BASE_URL and BASED_EMBEDDING_MODEL");
-    const now = new Date().toISOString();
-    this.hosted = { id: SERVER_PROFILE_ID, name: "Vault embeddings", baseUrl, model, managed: true,
-      hasKey: Boolean(process.env.BASED_EMBEDDING_API_KEY), createdAt: now, updatedAt: now };
-  }
+  constructor(private readonly db: Database) {}
 
   list(): EmbeddingProfile[] {
     const rows = this.db.query<{ json: string }, []>("SELECT json FROM embedding_profiles").all();

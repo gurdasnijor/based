@@ -334,6 +334,7 @@ function SearchProfilesTab() {
     <>
       <select className={field} value={rerankApi} onChange={(e) => setRerankForm({ ...rerankForm, api: e.target.value as RerankerApi })}>
         <option value="rerank">Rerank endpoint (Cohere/TEI)</option>
+        <option value="voyage">Voyage rerank endpoint</option>
         <option value="openai">OpenAI chat completions (yes/no logprobs)</option>
       </select>
       {rerankApi === "openai" && (
@@ -406,21 +407,21 @@ function SearchProfilesTab() {
                 key={p.id}
                 form={rerankForm}
                 setForm={setRerankForm}
-                modelRequired={rerankApi === "openai"}
+                modelRequired={rerankApi !== "rerank"}
                 extra={rerankExtra}
                 onSave={() => void onSaveRerank()}
                 onCancel={() => setEditingRerankId(null)}
                 onDelete={() => void deleteRerankerProfile(p.id).then(() => setEditingRerankId(null))}
               />
             ) : (
-              <ProfileRow key={p.id} name={p.name} subtitle={p.model || p.baseUrl} onEdit={() => startEditRerank(p.id)} />
+              <ProfileRow key={p.id} name={p.name} subtitle={p.model || p.baseUrl} onEdit={p.managed ? undefined : () => startEditRerank(p.id)} />
             ),
           )}
           {editingRerankId === "new" && (
             <ProfileForm
               form={rerankForm}
               setForm={setRerankForm}
-              modelRequired={rerankApi === "openai"}
+              modelRequired={rerankApi !== "rerank"}
               extra={rerankExtra}
               onSave={() => void onSaveRerank()}
               onCancel={() => setEditingRerankId(null)}

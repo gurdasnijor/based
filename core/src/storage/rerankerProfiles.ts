@@ -2,7 +2,10 @@
 import type { Database } from "bun:sqlite";
 import type { RerankerApi } from "../db/types";
 
+import { hostedSearchProfile } from "./hostedSearchProfile";
+
 export interface RerankerProfile {
+  managed?: boolean;
   id: string;
   name: string;
   /** Endpoint base URL. `rerank` api: a Cohere/TEI-shape server (e.g. https://api.cohere.ai/v2,
@@ -27,14 +30,22 @@ export interface RerankerProfileInput extends Omit<RerankerProfile, "id" | "hasK
 }
 
 export class RerankerProfileStore {
-  constructor(private readonly db: Database) {}
+  readonly hosted?: RerankerProfile;
+
+  constructor(private readonly db: Database) {
+    const profile = hostedSearchProfile("RERANKER");
+    if (profile) this.hosted = { ...profile, api: process.env.BASED_RERANKER_API === "voyage" ? "voyage" : "rerank" };
+  }
 
   list(): RerankerProfile[] {
     const rows = this.db.query<{ json: string }, []>("SELECT json FROM reranker_profiles").all();
-    return rows.map((r) => JSON.parse(r.json) as RerankerProfile).sort((a, b) => a.name.localeCompare(b.name));
+    const saved = rows.map((r) => JSON.parse(r.json) as RerankerProfile).filter((p) => p.id !== this.hosted?.id);
+    if (this.hosted) saved.push(this.hosted);
+    return saved.sort((a, b) => a.name.localeCompare(b.name));
   }
 
   get(id: string): RerankerProfile | null {
+    if (this.hosted && id === this.hosted.id) return this.hosted;
     const row = this.db.query<{ json: string }, [string]>("SELECT json FROM reranker_profiles WHERE id = ?").get(id);
     return row ? (JSON.parse(row.json) as RerankerProfile) : null;
   }

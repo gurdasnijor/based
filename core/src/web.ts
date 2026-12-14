@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { startServer } from "./server";
+import { RerankerProfileStore } from "./storage/rerankerProfiles";
 import { EmbeddingProfileStore } from "./storage/embeddingProfiles";
 import { openDb } from "./storage/db";
 import { ConnectionStore } from "./storage/connections";
@@ -14,9 +15,12 @@ if (process.env.BASED_LANCE_URI) {
     const store = new ConnectionStore(db);
     const catalog = store.get("server-catalog");
     const profile = new EmbeddingProfileStore(db).hosted;
-    if (!catalog || (profile && !catalog.defaultEmbeddingProfileId)) {
+    const reranker = new RerankerProfileStore(db).hosted;
+    if (!catalog || (profile && !catalog.defaultEmbeddingProfileId) || (reranker && !catalog.defaultRerankerProfileId)) {
       store.save({ id: "server-catalog", name: "Vault", engine: "lancedb", database: "",
-        authType: "lancedb-catalog", settings: {}, ...catalog, defaultEmbeddingProfileId: profile?.id });
+        authType: "lancedb-catalog", settings: {}, ...catalog,
+        defaultEmbeddingProfileId: catalog?.defaultEmbeddingProfileId ?? profile?.id,
+        defaultRerankerProfileId: catalog?.defaultRerankerProfileId ?? reranker?.id });
     }
   } finally { db.close(); }
 }

@@ -47,8 +47,8 @@ async function rerankCohere(
   const url = `${profile.baseUrl.replace(/\/$/, "")}/rerank`;
   const body: Record<string, unknown> = { query, documents };
   if (profile.model) body.model = profile.model;
-  if (opts?.topN != null) body.top_n = opts.topN;
-  if (opts?.temperature != null) body.temperature = opts.temperature;
+  if (opts?.topN != null) body[profile.api === "voyage" ? "top_k" : "top_n"] = opts.topN;
+  if (profile.api !== "voyage" && opts?.temperature != null) body.temperature = opts.temperature;
 
   const res = await fetch(url, {
     method: "POST",
@@ -63,7 +63,8 @@ async function rerankCohere(
     throw new Error(`Rerank endpoint returned ${res.status}${text ? `: ${sanitizeErrorBody(text)}` : ""}`);
   }
   const json = (await res.json()) as unknown;
-  return parseCohereRerankResults(json, documents.length);
+  const results = profile.api === "voyage" ? (json as { data?: unknown } | null)?.data : json;
+  return parseCohereRerankResults(results, documents.length);
 }
 
 /** Pull {index, relevanceScore} pairs out of a Cohere/TEI-shaped response. Exported for testing:

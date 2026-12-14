@@ -7,6 +7,7 @@
 // exist and must say so, while a dangling *default* — the profile was deleted since the connection
 // was configured — degrades to "no profile", so the caller gets the actionable "configure one"
 // guidance instead of a uuid it never chose.
+import { hostedSearchKey } from "../storage/hostedSearchProfile";
 import type { EmbeddingProfileStore } from "../storage/embeddingProfiles";
 import type { RerankerProfileStore } from "../storage/rerankerProfiles";
 import type { ResolvedEmbeddingProfile, ResolvedRerankerProfile } from "./types";
@@ -28,7 +29,7 @@ export function resolveEmbeddingProfile(
     baseUrl: resolved.baseUrl,
     model: resolved.model,
     ...(resolved === store.hosted
-      ? { apiKey: process.env.BASED_EMBEDDING_API_KEY, queryPrefix: process.env.BASED_EMBEDDING_QUERY_PREFIX }
+      ? { apiKey: hostedSearchKey("EMBEDDING"), queryPrefix: process.env.BASED_EMBEDDING_QUERY_PREFIX }
       : { apiKey: getKey(resolved.id) ?? undefined }),
     // Traces: BASED-LANCE-EMBED-DIM — back-fill the profile's dimension from the first real embed.
     onDimension: (dimension) => store.recordDimension(resolved.id, dimension),
@@ -51,7 +52,7 @@ export function resolveRerankerProfile(
   return {
     baseUrl: resolved.baseUrl,
     model: resolved.model,
-    apiKey: getKey(resolved.id) ?? undefined,
+    apiKey: resolved === store.hosted ? hostedSearchKey("RERANKER") : getKey(resolved.id) ?? undefined,
     api: resolved.api,
     instruction: resolved.instruction,
   };

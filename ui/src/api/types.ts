@@ -401,9 +401,10 @@ export interface EmbeddingProfileInput extends Omit<EmbeddingProfile, "id" | "ha
 /** How a reranker profile's endpoint is called: the classic Cohere/TEI `/rerank` shape, or an
  *  OpenAI-compatible chat-completions endpoint scored via yes/no logprobs (Qwen3-Reranker style).
  *  Absent = "rerank" (legacy profiles). */
-export type RerankerApi = "rerank" | "openai";
+export type RerankerApi = "rerank" | "openai" | "voyage";
 
 export interface RerankerProfile {
+  managed?: boolean;
   id: string;
   name: string;
   baseUrl: string;

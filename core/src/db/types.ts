@@ -318,7 +318,7 @@ export interface ResolvedEmbeddingProfile {
 /** How a reranker profile's endpoint is called (BASED-LANCE-RERANK-OPENAI). `rerank` = the classic
  *  Cohere/TEI `POST {baseUrl}/rerank` shape; `openai` = one chat-completions call per document,
  *  scoring yes/no logprobs (the Qwen3-Reranker causal-LM trick). Absent = `rerank` (legacy). */
-export type RerankerApi = "rerank" | "openai";
+export type RerankerApi = "rerank" | "openai" | "voyage";
 
 /** A resolved reranker backend (Cohere/TEI rerank endpoint, or an OpenAI-compatible
  *  chat-completions endpoint scored via logprobs — see RerankerApi). */

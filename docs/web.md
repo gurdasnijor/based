@@ -19,3 +19,12 @@ For semantic search, set `BASED_EMBEDDING_BASE_URL` (an OpenAI-compatible v1 end
 offers **Vault embeddings** and selects it by default on Vault connections without
 a profile. `BASED_EMBEDDING_QUERY_PREFIX` optionally prefixes only the text sent for
 embedding. Keyword matching still uses the original search terms.
+
+A server can also supply a reranker in **Settings → Search** with
+`BASED_RERANKER_BASE_URL`, `BASED_RERANKER_MODEL` and optionally
+`BASED_RERANKER_API=voyage` for Voyage’s wire format. The two server-managed search
+profiles can share `BASED_GATEWAY_API_KEY` or use their own role-specific keys.
+For the **Agent** tab, configure `BASED_CHAT_BASE_URL`, `BASED_CHAT_MODEL` and
+optionally `BASED_CHAT_NAME`. The seeded OpenAI-compatible profile supports the
+model picker and retains user edits. The server supplies the gateway key only for
+that profile at the configured chat endpoint.
