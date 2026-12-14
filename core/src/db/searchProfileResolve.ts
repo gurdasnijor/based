@@ -27,7 +27,9 @@ export function resolveEmbeddingProfile(
   return {
     baseUrl: resolved.baseUrl,
     model: resolved.model,
-    apiKey: getKey(resolved.id) ?? undefined,
+    ...(resolved === store.hosted
+      ? { apiKey: process.env.BASED_EMBEDDING_API_KEY, queryPrefix: process.env.BASED_EMBEDDING_QUERY_PREFIX }
+      : { apiKey: getKey(resolved.id) ?? undefined }),
     // Traces: BASED-LANCE-EMBED-DIM — back-fill the profile's dimension from the first real embed.
     onDimension: (dimension) => store.recordDimension(resolved.id, dimension),
   };

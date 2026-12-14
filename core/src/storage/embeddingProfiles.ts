@@ -1,7 +1,10 @@
 // Traces: BASED-LANCE-EMBED-PROFILES
 import type { Database } from "bun:sqlite";
 
+const SERVER_PROFILE_ID = "server-embedding";
+
 export interface EmbeddingProfile {
+  managed?: boolean;
   id: string;
   name: string;
   /** e.g. http://localhost:1234/v1 (LM Studio), https://api.openai.com/v1 */
@@ -25,14 +28,26 @@ export interface EmbeddingProfileInput extends Omit<EmbeddingProfile, "id" | "ha
 }
 
 export class EmbeddingProfileStore {
-  constructor(private readonly db: Database) {}
+  readonly hosted?: EmbeddingProfile;
+
+  constructor(private readonly db: Database) {
+    const { BASED_EMBEDDING_BASE_URL: baseUrl, BASED_EMBEDDING_MODEL: model } = process.env;
+    if (!baseUrl && !model) return;
+    if (!baseUrl || !model) throw new Error("Set both BASED_EMBEDDING_BASE_URL and BASED_EMBEDDING_MODEL");
+    const now = new Date().toISOString();
+    this.hosted = { id: SERVER_PROFILE_ID, name: "Vault embeddings", baseUrl, model, managed: true,
+      hasKey: Boolean(process.env.BASED_EMBEDDING_API_KEY), createdAt: now, updatedAt: now };
+  }
 
   list(): EmbeddingProfile[] {
     const rows = this.db.query<{ json: string }, []>("SELECT json FROM embedding_profiles").all();
-    return rows.map((r) => JSON.parse(r.json) as EmbeddingProfile).sort((a, b) => a.name.localeCompare(b.name));
+    const saved = rows.map((r) => JSON.parse(r.json) as EmbeddingProfile).filter((p) => p.id !== this.hosted?.id);
+    if (this.hosted) saved.push(this.hosted);
+    return saved.sort((a, b) => a.name.localeCompare(b.name));
   }
 
   get(id: string): EmbeddingProfile | null {
+    if (this.hosted && id === this.hosted.id) return this.hosted;
     const row = this.db.query<{ json: string }, [string]>("SELECT json FROM embedding_profiles WHERE id = ?").get(id);
     return row ? (JSON.parse(row.json) as EmbeddingProfile) : null;
   }
@@ -64,6 +79,10 @@ export class EmbeddingProfileStore {
    *  every successful embed and idempotent; a changed value wins, because the profile's model may
    *  have been edited to a different one. Never throws: a failed write must not fail the search. */
   recordDimension(id: string, dimension: number): void {
+    if (this.hosted && id === this.hosted.id) {
+      this.hosted.dimension = dimension;
+      return;
+    }
     try {
       const existing = this.get(id);
       if (!existing || existing.dimension === dimension) return;

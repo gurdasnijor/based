@@ -787,6 +787,7 @@ export function startServer(opts: ServerOptions = {}): RunningServer {
     if (path === "/api/embedding-profiles" && method === "GET") return json(embeddingProfiles.list());
     if (path === "/api/embedding-profiles" && method === "POST") {
       const body = (await req.json()) as EmbeddingProfileInput;
+      if (body.id && body.id === embeddingProfiles.hosted?.id) return json({ error: "Server-managed embedding profile" }, 403);
       const { apiKey, ...meta } = body;
       const saved = embeddingProfiles.save(meta);
       if (apiKey != null) {
@@ -798,6 +799,7 @@ export function startServer(opts: ServerOptions = {}): RunningServer {
     }
     const embedProfileMatch = path.match(/^\/api\/embedding-profiles\/([^/]+)$/);
     if (embedProfileMatch && method === "DELETE") {
+      if (embedProfileMatch[1] === embeddingProfiles.hosted?.id) return json({ error: "Server-managed embedding profile" }, 403);
       embeddingProfiles.delete(embedProfileMatch[1]!);
       deleteEmbeddingKey(embedProfileMatch[1]!);
       // BASED-LANCE-CONN-DEFAULT-PROFILES: a deleted profile stops being any connection's default.

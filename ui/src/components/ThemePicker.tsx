@@ -239,7 +239,7 @@ function ProfileRow({
   subtitle: string;
   active?: boolean;
   onActivate?: () => void;
-  onEdit: () => void;
+  onEdit?: () => void;
   onDuplicate?: () => void;
 }) {
   const body = (
@@ -265,9 +265,11 @@ function ProfileRow({
           <CopyIcon />
         </IconButton>
       )}
-      <IconButton title="Edit" aria-label="Edit" className="shrink-0 text-faint hover:text-brass" onClick={onEdit}>
-        ✎
-      </IconButton>
+      {onEdit && (
+        <IconButton title="Edit" aria-label="Edit" className="shrink-0 text-faint hover:text-brass" onClick={onEdit}>
+          ✎
+        </IconButton>
+      )}
     </div>
   );
 }
@@ -374,7 +376,7 @@ function SearchProfilesTab() {
                 onDelete={() => void deleteEmbeddingProfile(p.id).then(() => setEditingEmbedId(null))}
               />
             ) : (
-              <ProfileRow key={p.id} name={p.name} subtitle={p.model} onEdit={() => startEditEmbed(p.id)} />
+              <ProfileRow key={p.id} name={p.name} subtitle={p.model} onEdit={p.managed ? undefined : () => startEditEmbed(p.id)} />
             ),
           )}
           {editingEmbedId === "new" && (

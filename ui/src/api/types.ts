@@ -381,6 +381,7 @@ export interface LabelClustersResponse {
 }
 
 export interface EmbeddingProfile {
+  managed?: boolean;
   id: string;
   name: string;
   baseUrl: string;

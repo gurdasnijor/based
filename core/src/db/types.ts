@@ -305,6 +305,7 @@ export type LanceSearchMode = "text" | "vector" | "hybrid";
 /** A resolved (secret-fetched) embedding backend — never carries a bare profile id past the server
  *  route boundary; the wire request only ever has `embeddingProfileId`. */
 export interface ResolvedEmbeddingProfile {
+  queryPrefix?: string;
   baseUrl: string;
   model: string;
   apiKey?: string;

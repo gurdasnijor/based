@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { startServer } from "./server";
+import { EmbeddingProfileStore } from "./storage/embeddingProfiles";
 import { openDb } from "./storage/db";
 import { ConnectionStore } from "./storage/connections";
 
@@ -11,7 +12,12 @@ if (process.env.BASED_LANCE_URI) {
   const db = openDb();
   try {
     const store = new ConnectionStore(db);
-    if (!store.get("server-catalog")) store.save({ id: "server-catalog", name: "Vault", engine: "lancedb", database: "", authType: "lancedb-catalog", settings: {} });
+    const catalog = store.get("server-catalog");
+    const profile = new EmbeddingProfileStore(db).hosted;
+    if (!catalog || (profile && !catalog.defaultEmbeddingProfileId)) {
+      store.save({ id: "server-catalog", name: "Vault", engine: "lancedb", database: "",
+        authType: "lancedb-catalog", settings: {}, ...catalog, defaultEmbeddingProfileId: profile?.id });
+    }
   } finally { db.close(); }
 }
 const hostname = process.env.BASED_HOST ?? "127.0.0.1";
