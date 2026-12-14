@@ -109,6 +109,7 @@ export class LanceDbAdapter implements DatabaseAdapter {
   private baseFolderDbs: Map<string, { conn: lancedb.Connection; tables: string[] }> | null = null;
   private statusCb: ((status: ConnectionStatus, detail?: string) => void) | null = null;
   private readonly rowCap: number;
+  private readonly catalogTableFilter?: (schema: string, table: string) => boolean;
   /** The resolved local directory (set by connect() on non-cloud configs) — the SQL bridge's source. */
   private localDir: string | null = null;
   private sqlBridge: LanceSqlBridge | null = null;
@@ -116,10 +117,11 @@ export class LanceDbAdapter implements DatabaseAdapter {
   constructor(
     private readonly cfg: ConnectionConfig,
     private readonly getSecret: SecretProvider,
-    opts?: { database?: string; rowCap?: number },
+    opts?: { database?: string; rowCap?: number; catalogTableFilter?: (schema: string, table: string) => boolean },
   ) {
     this.database = opts?.database || cfg.database || settingStr(cfg, "uri") || "lancedb";
     this.rowCap = opts?.rowCap ?? DEFAULT_ROW_CAP;
+    this.catalogTableFilter = opts?.catalogTableFilter;
   }
 
   onStatus(cb: (status: ConnectionStatus, detail?: string) => void): void {
@@ -149,7 +151,10 @@ export class LanceDbAdapter implements DatabaseAdapter {
         this.baseFolderDbs = new Map();
         for await (const folder of catalog.listNamespaces()) {
           const tables: string[] = [];
-          for await (const name of catalog.listTables([folder])) tables.push(name);
+          for await (const name of catalog.listTables([folder])) {
+            if (!this.catalogTableFilter || this.catalogTableFilter(folder, name)) tables.push(name);
+          }
+          if (this.catalogTableFilter && !tables.length) continue;
           this.baseFolderDbs.set(folder, { conn: catalog, tables });
         }
       } else if (this.isCloud()) {
@@ -287,6 +292,9 @@ export class LanceDbAdapter implements DatabaseAdapter {
   private async resolveTable(name: string, schema?: string): Promise<lancedb.Table> {
     if (!this.baseFolderDbs) return this.requireConn().openTable(name);
     if (schema) {
+      if (this.catalogTableFilter && !this.catalogTableFilter(schema, name)) {
+        throw new Error("Table is outside the Vault MCP catalog");
+      }
       const entry = this.baseFolderDbs.get(schema);
       if (!entry) throw new Error(`Unknown LanceDB folder: ${schema}`);
       return entry.conn.openTable(name, this.isCatalog() ? [schema] : []);
@@ -330,6 +338,14 @@ export class LanceDbAdapter implements DatabaseAdapter {
   // flagging vector columns and (memoized) their ANN index metric.
   async getTableColumns(schema: string, table: string): Promise<TableColumn[]> {
     const t = await this.resolveTable(table, schema || undefined);
+    try {
+      return await this.columnsFor(schema, table, t);
+    } finally {
+      t.close();
+    }
+  }
+
+  private async columnsFor(schema: string, table: string, t: lancedb.Table): Promise<TableColumn[]> {
     const arrowSchema = await t.schema();
     const cols = arrowSchema.fields.map((f) => {
       const vec = vectorInfo(f.type);
@@ -409,17 +425,36 @@ export class LanceDbAdapter implements DatabaseAdapter {
   async readTablePage(
     schema: string,
     table: string,
-    opts: { offset: number; limit: number; where?: string },
+    opts: { offset: number; limit: number; where?: string; columns?: string[] },
   ): Promise<TablePage> {
     const t = await this.resolveTable(table, schema || undefined);
-    const columns = await this.getTableColumns(schema, table);
-    const limit = Math.min(Math.max(1, Math.floor(opts.limit)), this.rowCap);
-    const offset = Math.max(0, Math.floor(opts.offset));
-    let q = t.query();
-    if (opts.where) q = q.where(opts.where);
-    const records = await q.offset(offset).limit(limit).toArray();
-    const rows = this.serializeRecords(records, columns);
-    return { columns, rows, orderBy: [] };
+    try {
+      const allColumns = await this.columnsFor(schema, table, t);
+      const columns = opts.columns?.length ? opts.columns.map((name) => {
+        const column = allColumns.find((item) => item.name === name);
+        if (!column) throw new Error(`Unknown column "${name}" on ${table}`);
+        return column;
+      }) : allColumns;
+      const limit = Math.min(Math.max(1, Math.floor(opts.limit)), this.rowCap);
+      const offset = Math.max(0, Math.floor(opts.offset));
+      let q = t.query();
+      if (opts.where) q = q.where(opts.where);
+      if (opts.columns?.length) q = q.select(opts.columns);
+      const records = await q.offset(offset).limit(limit).toArray();
+      const rows = this.serializeRecords(records, columns);
+      return { columns, rows, orderBy: [] };
+    } finally {
+      t.close();
+    }
+  }
+
+  async latestTableVersion(schema: string, table: string): Promise<{ version: number; timestamp: Date } | undefined> {
+    const t = await this.resolveTable(table, schema);
+    try {
+      return (await t.listVersions()).at(-1);
+    } finally {
+      t.close();
+    }
   }
 
   // Traces: BASED-LANCE-SCAN — cheap total, so the caller can decide between paging and aggregating
