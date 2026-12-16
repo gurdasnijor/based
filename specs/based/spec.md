@@ -2882,6 +2882,7 @@ The adapter's `search()` method (BASED-LANCE-SEARCH-UNIFIED) supports three mode
 - Vector search for a row's own vector returns that row first, with a distance column
 - Text search returns rows containing the keyword
 - Hybrid search returns fused rows with a relevance/score column
+- Hybrid search works on tables with an all-null Boolean column: the adapter uses LanceDB's built-in fusion rather than an explicit `RRFReranker`, whose JS Arrow round trip fails on such columns
 - `where` narrows results on all three modes
 
 ### BASED-LANCE-SEARCH-UNIFIED: One search pipeline for vector/keyword/hybrid, with optional rerank and score thresholds
@@ -3285,7 +3286,7 @@ When a resolved reranker profile has `api: "openai"`, the rerank step scores eac
 `LanceSearchRequest` gains the Lance SDK's vector-query tuning knobs — `distanceType`
 (`l2|cosine|dot`), `nprobes`, `refineFactor`, `ef`, `postfilter`, `bypassVectorIndex`,
 `distanceRangeLower`/`distanceRangeUpper` — applied by the adapter (`applyVectorKnobs`) in the
-vector branch and in the hybrid branch (after `.nearestTo`, before the RRF `.rerank`). They are
+vector branch and in the hybrid branch (after `.nearestTo`). They are
 vector/hybrid-only: any of them combined with `mode: "text"` throws a descriptive error before
 querying. The HTTP route (`POST /api/session/lance-search`) forwards them via its existing spread.
 The agent search tools split their option fields: `vector_search`/`hybrid_search` expose all eight

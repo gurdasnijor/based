@@ -157,6 +157,31 @@ describe("LanceDB adapter (file-based)", () => {
     }
   });
 
+  test("BASED-LANCE-HYBRID: hybrid search returns rows that carry an all-null Boolean column", async () => {
+    // The column is written by Lance itself, as the pipeline's tables are. Explicit RRF reranking
+    // round-trips these batches through JS Arrow, which writes an all-null Boolean with no values
+    // buffer and fails; LanceDB's default hybrid fusion keeps them in Rust.
+    const db = await lancedb.connect(dir);
+    const flagged = await db.createTable("flagged", rows, { mode: "overwrite" });
+    await flagged.addColumns([{ name: "trashed", valueSql: "CAST(NULL AS BOOLEAN)" }]);
+    await flagged.createIndex("text", { config: lancedb.Index.fts() });
+    flagged.close();
+    const a = newAdapter();
+    await a.connect();
+    try {
+      const res = await a.search!({ table: "flagged", mode: "hybrid", query: "oranges", vector: rows[7]!.vector, keepSize: 5 });
+      expect(res.rows.length).toBe(5);
+      const names = res.columns.map((c) => c.name);
+      expect(names).toContain("trashed");
+      expect(names).toContain("_relevance_score");
+      const trashed = names.indexOf("trashed");
+      for (const row of res.rows) expect(row[trashed]).toBeNull();
+      expect(res.rows[0]![names.indexOf("id")]).toBe(7);
+    } finally {
+      await a.disconnect();
+    }
+  });
+
   test("BASED-LANCE-SEARCH-UNIFIED: where prefilter narrows vector/text/hybrid results", async () => {
     const a = newAdapter();
     await a.connect();

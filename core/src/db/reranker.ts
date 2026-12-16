@@ -7,7 +7,7 @@
 //    yes/no and the score is the two-token softmax over the yes/no logprobs of the first
 //    generated token. Nothing rerank-specific is needed server-side beyond logprobs support.
 // Either way this is a separate, always-optional, always-external step — distinct from LanceDB's
-// internal RRFReranker, which only ever fuses vector+FTS candidates inside hybrid mode.
+// built-in reciprocal rank fusion, which only ever fuses vector+FTS candidates inside hybrid mode.
 import type { ResolvedRerankerProfile, RerankerRunOptions } from "./types";
 
 export interface RerankResult {
