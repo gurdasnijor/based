@@ -45,6 +45,11 @@ import type {
  *  nested database when scanning a base folder (BASED-LANCE-BASEFOLDER). */
 const LANCE_RESERVED_DIR_NAMES = new Set(["data", "_versions", "_indices", "_transactions", "_deletions"]);
 
+/** Cache caps for a catalog connection. LanceDB's defaults (6 GB of index data, 1 GB of metadata) exceed
+ *  a small server's memory. */
+const CATALOG_INDEX_CACHE_BYTES = 512n * 1024n * 1024n;
+const CATALOG_METADATA_CACHE_BYTES = 128n * 1024n * 1024n;
+
 function errMessage(err: unknown): string {
   if (!err) return "Unknown error";
   const e = err as { message?: string };
@@ -146,7 +151,10 @@ export class LanceDbAdapter implements DatabaseAdapter {
       if (this.isCatalog()) {
         const root = process.env.BASED_LANCE_URI;
         if (!root) throw new Error("Set BASED_LANCE_URI on the server to browse a directory catalog.");
-        const catalog = await lancedb.connectNamespace("dir", { root }, { readConsistencyInterval: 0 });
+        // Every operation opens its table afresh, and without a shared session each open starts with empty
+        // caches and reads the index from object storage again.
+        const session = new lancedb.Session(CATALOG_INDEX_CACHE_BYTES, CATALOG_METADATA_CACHE_BYTES);
+        const catalog = await lancedb.connectNamespace("dir", { root }, { readConsistencyInterval: 0, session });
         this.conn = catalog;
         this.baseFolderDbs = new Map();
         for await (const folder of catalog.listNamespaces()) {
