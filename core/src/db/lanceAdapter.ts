@@ -49,6 +49,10 @@ const LANCE_RESERVED_DIR_NAMES = new Set(["data", "_versions", "_indices", "_tra
  *  a small server's memory. */
 const CATALOG_INDEX_CACHE_BYTES = 512n * 1024n * 1024n;
 const CATALOG_METADATA_CACHE_BYTES = 128n * 1024n * 1024n;
+/** How stale a kept catalog table handle may be. At 0 every call checks object storage for a newer
+ *  version first (about 0.3 s against R2); within this interval the handle answers from what it has,
+ *  and after it the handle still picks up appends, index rebuilds and overwrites. */
+const CATALOG_READ_CONSISTENCY_SECONDS = 5;
 
 function errMessage(err: unknown): string {
   if (!err) return "Unknown error";
@@ -151,10 +155,14 @@ export class LanceDbAdapter implements DatabaseAdapter {
       if (this.isCatalog()) {
         const root = process.env.BASED_LANCE_URI;
         if (!root) throw new Error("Set BASED_LANCE_URI on the server to browse a directory catalog.");
-        // Every operation opens its table afresh, and without a shared session each open starts with empty
-        // caches and reads the index from object storage again.
+        // Each table keeps one handle (withTable), and the shared session gives every handle the same
+        // caches, so a table's index is read from object storage once rather than per handle.
         const session = new lancedb.Session(CATALOG_INDEX_CACHE_BYTES, CATALOG_METADATA_CACHE_BYTES);
-        const catalog = await lancedb.connectNamespace("dir", { root }, { readConsistencyInterval: 0, session });
+        const catalog = await lancedb.connectNamespace(
+          "dir",
+          { root },
+          { readConsistencyInterval: CATALOG_READ_CONSISTENCY_SECONDS, session },
+        );
         this.conn = catalog;
         this.baseFolderDbs = new Map();
         for await (const folder of catalog.listNamespaces()) {
@@ -264,6 +272,9 @@ export class LanceDbAdapter implements DatabaseAdapter {
     this.baseFolderDbs = null;
     this.localDir = null;
     this.indexCache.clear();
+    const handles = [...this.tableHandles.values()];
+    this.tableHandles.clear();
+    for (const handle of handles) handle.then((t) => t.close()).catch(() => {});
     this.emitStatus("disconnected");
   }
 
@@ -293,19 +304,19 @@ export class LanceDbAdapter implements DatabaseAdapter {
     return this.conn;
   }
 
-  /** Resolve which table to open. With `schema` (the UI always passes the subfolder name from
+  /** Resolve where a table lives. With `schema` (the UI always passes the subfolder name from
    *  listObjects() in base-folder mode), it's a direct lookup. Without one (the agent tools, which
    *  only know a bare table name), search every subfolder for a match — erroring if the name is
-   *  absent everywhere or ambiguous across folders. */
-  private async resolveTable(name: string, schema?: string): Promise<lancedb.Table> {
-    if (!this.baseFolderDbs) return this.requireConn().openTable(name);
+   *  absent everywhere or ambiguous across folders. `folder` is null outside base-folder mode. */
+  private locateTable(name: string, schema?: string): { conn: lancedb.Connection; folder: string | null } {
+    if (!this.baseFolderDbs) return { conn: this.requireConn(), folder: null };
     if (schema) {
       if (this.catalogTableFilter && !this.catalogTableFilter(schema, name)) {
         throw new Error("Table is outside the Vault MCP catalog");
       }
       const entry = this.baseFolderDbs.get(schema);
       if (!entry) throw new Error(`Unknown LanceDB folder: ${schema}`);
-      return entry.conn.openTable(name, this.isCatalog() ? [schema] : []);
+      return { conn: entry.conn, folder: schema };
     }
     const matches = [...this.baseFolderDbs.entries()].filter(([, entry]) => entry.tables.includes(name));
     if (matches.length === 0) throw new Error(`Table "${name}" not found in any LanceDB folder under the base directory.`);
@@ -314,7 +325,39 @@ export class LanceDbAdapter implements DatabaseAdapter {
       throw new Error(`Table "${name}" exists in multiple folders (${folders}); open it via the Object Explorer to disambiguate.`);
     }
     const [folder, entry] = matches[0]!;
-    return entry.conn.openTable(name, this.isCatalog() ? [folder] : []);
+    return { conn: entry.conn, folder };
+  }
+
+  /** Catalog table handles, kept across calls and keyed by `folder/table`. */
+  private tableHandles = new Map<string, Promise<lancedb.Table>>();
+
+  /** Run `fn` on one open handle of a table. A catalog connection keeps the handle: opening a table
+   *  on object storage costs several round trips (0.6–1.3 s per search against R2), and a kept handle
+   *  still sees appends, index rebuilds and overwrites once CATALOG_READ_CONSISTENCY_SECONDS has
+   *  passed. A call that fails drops the handle, unclosed because another call may be using it, so
+   *  the next call opens the table again. Other connections open the table for the call and close it. */
+  private async withTable<T>(name: string, schema: string | undefined, fn: (t: lancedb.Table) => Promise<T>): Promise<T> {
+    const { conn, folder } = this.locateTable(name, schema);
+    if (!this.isCatalog() || folder == null) {
+      const t = await (folder == null ? conn.openTable(name) : conn.openTable(name, []));
+      try {
+        return await fn(t);
+      } finally {
+        t.close();
+      }
+    }
+    const key = `${folder}/${name}`;
+    let handle = this.tableHandles.get(key);
+    if (!handle) {
+      handle = conn.openTable(name, [folder]);
+      this.tableHandles.set(key, handle);
+    }
+    try {
+      return await fn(await handle);
+    } catch (err) {
+      if (this.tableHandles.get(key) === handle) this.tableHandles.delete(key);
+      throw err;
+    }
   }
 
   async listDatabases(): Promise<string[]> {
@@ -345,12 +388,7 @@ export class LanceDbAdapter implements DatabaseAdapter {
   // Traces: BASED-LANCE-BROWSE, BASED-LANCE-VECTOR-METRIC — map the Arrow schema to TableColumn,
   // flagging vector columns and (memoized) their ANN index metric.
   async getTableColumns(schema: string, table: string): Promise<TableColumn[]> {
-    const t = await this.resolveTable(table, schema || undefined);
-    try {
-      return await this.columnsFor(schema, table, t);
-    } finally {
-      t.close();
-    }
+    return this.withTable(table, schema || undefined, (t) => this.columnsFor(schema, table, t));
   }
 
   private async columnsFor(schema: string, table: string, t: lancedb.Table): Promise<TableColumn[]> {
@@ -423,8 +461,7 @@ export class LanceDbAdapter implements DatabaseAdapter {
   }
 
   async getIndexes(schema: string, table: string): Promise<TableIndex[]> {
-    const t = await this.resolveTable(table, schema || undefined);
-    return this.indexesFor(schema, table, t);
+    return this.withTable(table, schema || undefined, (t) => this.indexesFor(schema, table, t));
   }
 
   // Traces: BASED-LANCE-BROWSE, BASED-LANCE-SCAN — one page, capped by the row cap. LanceDB rows are
@@ -435,8 +472,7 @@ export class LanceDbAdapter implements DatabaseAdapter {
     table: string,
     opts: { offset: number; limit: number; where?: string },
   ): Promise<TablePage> {
-    const t = await this.resolveTable(table, schema || undefined);
-    try {
+    return this.withTable(table, schema || undefined, async (t) => {
       const columns = await this.columnsFor(schema, table, t);
       const limit = Math.min(Math.max(1, Math.floor(opts.limit)), this.rowCap);
       const offset = Math.max(0, Math.floor(opts.offset));
@@ -445,19 +481,16 @@ export class LanceDbAdapter implements DatabaseAdapter {
       const records = await q.offset(offset).limit(limit).toArray();
       const rows = this.serializeRecords(records, columns);
       return { columns, rows, orderBy: [] };
-    } finally {
-      t.close();
-    }
+    });
   }
 
   // Traces: BASED-LANCE-SCAN — cheap total, so the caller can decide between paging and aggregating
   // and can tell the user how big the answer is. hasMore alone says nothing about scale.
   async countRows(schema: string, table: string, opts?: { where?: string }): Promise<number> {
-    const t = await this.resolveTable(table, schema || undefined);
     // A blank predicate means "no filter" — passing it through reaches the Lance parser as an empty
     // expression and fails with `Expected: an expression, found: EOF`. Every other read path here
     // guards the same way (readTablePage, and the three search modes).
-    return t.countRows(opts?.where?.trim() || undefined);
+    return this.withTable(table, schema || undefined, (t) => t.countRows(opts?.where?.trim() || undefined));
   }
 
   /** A Lance predicate literal. Strings are single-quoted with '' escaping (the same convention as
@@ -478,24 +511,25 @@ export class LanceDbAdapter implements DatabaseAdapter {
     table: string,
     opts: { keyColumn: string; keys: Array<string | number>; columns?: string[] },
   ): Promise<TablePage> {
-    const t = await this.resolveTable(table, schema || undefined);
-    const columns = await this.getTableColumns(schema, table);
-    if (!columns.some((c) => c.name === opts.keyColumn)) {
-      throw new Error(`Unknown column "${opts.keyColumn}" on ${table}. Columns: ${columns.map((c) => c.name).join(", ")}`);
-    }
-    if (opts.keys.length === 0) return { columns, rows: [], orderBy: [] };
-    const list = opts.keys.map((k) => LanceDbAdapter.predicateLiteral(k)).join(", ");
-    // Lance predicates are DataFusion-flavoured: a double-quoted name is parsed as a STRING literal,
-    // not an identifier, so `"id" IN (…)` silently matches nothing. Plain names go bare; anything
-    // else is backtick-quoted, which is the identifier quote this dialect actually honours.
-    const ident = /^[A-Za-z_][A-Za-z0-9_]*$/.test(opts.keyColumn)
-      ? opts.keyColumn
-      : `\`${opts.keyColumn.replaceAll("`", "``")}\``;
-    let q = t.query().where(`${ident} IN (${list})`).limit(Math.min(opts.keys.length, this.rowCap));
-    if (opts.columns?.length) q = q.select(opts.columns);
-    const records = (await q.toArray()) as Array<Record<string, unknown>>;
-    const projected = opts.columns?.length ? columns.filter((c) => opts.columns!.includes(c.name)) : columns;
-    return { columns: projected, rows: this.serializeRecords(records, projected), orderBy: [] };
+    return this.withTable(table, schema || undefined, async (t) => {
+      const columns = await this.columnsFor(schema, table, t);
+      if (!columns.some((c) => c.name === opts.keyColumn)) {
+        throw new Error(`Unknown column "${opts.keyColumn}" on ${table}. Columns: ${columns.map((c) => c.name).join(", ")}`);
+      }
+      if (opts.keys.length === 0) return { columns, rows: [], orderBy: [] };
+      const list = opts.keys.map((k) => LanceDbAdapter.predicateLiteral(k)).join(", ");
+      // Lance predicates are DataFusion-flavoured: a double-quoted name is parsed as a STRING literal,
+      // not an identifier, so `"id" IN (…)` silently matches nothing. Plain names go bare; anything
+      // else is backtick-quoted, which is the identifier quote this dialect actually honours.
+      const ident = /^[A-Za-z_][A-Za-z0-9_]*$/.test(opts.keyColumn)
+        ? opts.keyColumn
+        : `\`${opts.keyColumn.replaceAll("`", "``")}\``;
+      let q = t.query().where(`${ident} IN (${list})`).limit(Math.min(opts.keys.length, this.rowCap));
+      if (opts.columns?.length) q = q.select(opts.columns);
+      const records = (await q.toArray()) as Array<Record<string, unknown>>;
+      const projected = opts.columns?.length ? columns.filter((c) => opts.columns!.includes(c.name)) : columns;
+      return { columns: projected, rows: this.serializeRecords(records, projected), orderBy: [] };
+    });
   }
 
   // Traces: BASED-EMBED-VECTORS — full-precision vector sample for the Embeddings view. The only
@@ -507,64 +541,65 @@ export class LanceDbAdapter implements DatabaseAdapter {
     table: string,
     opts: { column: string; limit: number; textCap?: number },
   ): Promise<VectorSampleResult> {
-    const t = await this.resolveTable(table, schema || undefined);
-    const columns = await this.getTableColumns(schema, table);
-    const vecCol = columns.find((c) => c.name === opts.column);
-    if (!vecCol?.isVector || !vecCol.vectorDimension) {
-      throw new Error(`"${opts.column}" is not a vector column of ${table}`);
-    }
-    const dim = vecCol.vectorDimension;
-    const totalRows = await t.countRows();
-    const byteBudget = 128 * 1024 * 1024;
-    const target = Math.max(
-      1,
-      Math.min(Math.floor(opts.limit) || 1, this.rowCap, Math.floor(byteBudget / (dim * 4)), totalRows),
-    );
-    const textCap = opts.textCap ?? 2000;
-    const otherCols = columns.filter((c) => !c.isVector);
-    const select = [opts.column, ...otherCols.map((c) => c.name)];
-
-    // Sequential read when everything fits; otherwise ≥32 evenly-strided chunks so even a small
-    // sample spans the whole table's insert order instead of just its head.
-    const CHUNK = 1024;
-    const sampling = totalRows > target;
-    const nChunks = sampling ? Math.min(target, Math.max(32, Math.ceil(target / CHUNK))) : Math.max(1, Math.ceil(totalRows / CHUNK));
-    const per = Math.ceil(target / nChunks);
-    const stride = sampling ? Math.floor(totalRows / nChunks) : CHUNK;
-
-    const vectors = new Float32Array(target * dim);
-    const rows: unknown[][] = [];
-    let count = 0;
-    for (let i = 0; i < nChunks && count < target; i++) {
-      const offset = Math.min(i * stride, Math.max(0, totalRows - 1));
-      const take = Math.min(sampling ? per : CHUNK, target - count, totalRows - offset);
-      if (take <= 0) break;
-      const records = await t.query().select(select).offset(offset).limit(take).toArray();
-      for (const rec of records) {
-        if (count >= target) break;
-        const cell = rec[opts.column];
-        if (cell == null) continue; // null vector — nothing to plot
-        const nums = Array.from(cell as Iterable<number>, Number);
-        if (nums.length !== dim) continue; // ragged — never valid coordinates
-        vectors.set(nums, count * dim);
-        rows.push(
-          otherCols.map((c) => {
-            const v = serializeLanceValue(rec[c.name], false);
-            return typeof v === "string" && v.length > textCap ? v.slice(0, textCap) : v;
-          }),
-        );
-        count++;
+    return this.withTable(table, schema || undefined, async (t) => {
+      const columns = await this.columnsFor(schema, table, t);
+      const vecCol = columns.find((c) => c.name === opts.column);
+      if (!vecCol?.isVector || !vecCol.vectorDimension) {
+        throw new Error(`"${opts.column}" is not a vector column of ${table}`);
       }
-    }
-    return {
-      dim,
-      count,
-      totalRows,
-      sampled: count < totalRows,
-      columns: otherCols.map((c) => ({ name: c.name, type: c.type })),
-      rows,
-      vectors: count === target ? vectors : vectors.slice(0, count * dim),
-    };
+      const dim = vecCol.vectorDimension;
+      const totalRows = await t.countRows();
+      const byteBudget = 128 * 1024 * 1024;
+      const target = Math.max(
+        1,
+        Math.min(Math.floor(opts.limit) || 1, this.rowCap, Math.floor(byteBudget / (dim * 4)), totalRows),
+      );
+      const textCap = opts.textCap ?? 2000;
+      const otherCols = columns.filter((c) => !c.isVector);
+      const select = [opts.column, ...otherCols.map((c) => c.name)];
+
+      // Sequential read when everything fits; otherwise ≥32 evenly-strided chunks so even a small
+      // sample spans the whole table's insert order instead of just its head.
+      const CHUNK = 1024;
+      const sampling = totalRows > target;
+      const nChunks = sampling ? Math.min(target, Math.max(32, Math.ceil(target / CHUNK))) : Math.max(1, Math.ceil(totalRows / CHUNK));
+      const per = Math.ceil(target / nChunks);
+      const stride = sampling ? Math.floor(totalRows / nChunks) : CHUNK;
+
+      const vectors = new Float32Array(target * dim);
+      const rows: unknown[][] = [];
+      let count = 0;
+      for (let i = 0; i < nChunks && count < target; i++) {
+        const offset = Math.min(i * stride, Math.max(0, totalRows - 1));
+        const take = Math.min(sampling ? per : CHUNK, target - count, totalRows - offset);
+        if (take <= 0) break;
+        const records = await t.query().select(select).offset(offset).limit(take).toArray();
+        for (const rec of records) {
+          if (count >= target) break;
+          const cell = rec[opts.column];
+          if (cell == null) continue; // null vector — nothing to plot
+          const nums = Array.from(cell as Iterable<number>, Number);
+          if (nums.length !== dim) continue; // ragged — never valid coordinates
+          vectors.set(nums, count * dim);
+          rows.push(
+            otherCols.map((c) => {
+              const v = serializeLanceValue(rec[c.name], false);
+              return typeof v === "string" && v.length > textCap ? v.slice(0, textCap) : v;
+            }),
+          );
+          count++;
+        }
+      }
+      return {
+        dim,
+        count,
+        totalRows,
+        sampled: count < totalRows,
+        columns: otherCols.map((c) => ({ name: c.name, type: c.type })),
+        rows,
+        vectors: count === target ? vectors : vectors.slice(0, count * dim),
+      };
+    });
   }
 
   /** Turn LanceDB result records into wire rows, summarizing vector cells. Columns not in `cols`
@@ -759,77 +794,78 @@ export class LanceDbAdapter implements DatabaseAdapter {
 
     // Resolved before embedding so the dimension guard below can compare against the real column
     // (BASED-LANCE-EMBED-DIM-GUARD).
-    const t = await this.resolveTable(params.table, params.schema || undefined);
-    const baseCols = await this.getTableColumns(params.schema ?? "", params.table);
+    return this.withTable(params.table, params.schema || undefined, async (t) => {
+      const baseCols = await this.columnsFor(params.schema ?? "", params.table, t);
 
-    let vector = params.vector;
-    if ((params.mode === "vector" || params.mode === "hybrid") && !vector) {
-      if (!params.query) throw new Error(`${params.mode} search needs a query vector or a text query`);
-      if (!params.embeddingProfile) {
-        throw new Error(
-          "No embedding profile selected — set this connection's embedding profile, pass an embedding profile id, or supply a raw vector",
+      let vector = params.vector;
+      if ((params.mode === "vector" || params.mode === "hybrid") && !vector) {
+        if (!params.query) throw new Error(`${params.mode} search needs a query vector or a text query`);
+        if (!params.embeddingProfile) {
+          throw new Error(
+            "No embedding profile selected — set this connection's embedding profile, pass an embedding profile id, or supply a raw vector",
+          );
+        }
+        vector = await embedQuery(params.embeddingProfile, params.query);
+      }
+      if (vector) {
+        this.assertVectorDimension(vector, baseCols, params.table, params.embeddingProfile?.model, params.vectorColumn);
+      }
+
+      // Traces: BASED-LANCE-VECTOR-COLUMN — without .column(), LanceDB picks the vector column itself
+      // and a table with two embeddings is only reachable by whichever one it happens to pick.
+      const onColumn = (q: lancedb.VectorQuery): lancedb.VectorQuery =>
+        params.vectorColumn ? q.column(params.vectorColumn) : q;
+
+      let records: Array<Record<string, unknown>>;
+      if (params.mode === "vector") {
+        if (!vector) throw new Error("vector search needs a query vector or a text query");
+        let q = this.applyVectorKnobs(onColumn(t.vectorSearch(vector as never)).limit(candidatePool), params);
+        if (params.where) q = q.where(params.where);
+        if (params.columns?.length) q = q.select(params.columns);
+        records = (await q.toArray()) as Array<Record<string, unknown>>;
+      } else if (params.mode === "text") {
+        if (!params.query) throw new Error("text search needs a query");
+        let q = t.query().fullTextSearch(params.query).limit(candidatePool);
+        if (params.where) q = q.where(params.where);
+        if (params.columns?.length) q = q.select(params.columns);
+        records = (await q.toArray()) as Array<Record<string, unknown>>;
+      } else {
+        if (!params.query || !vector) throw new Error("hybrid search needs both a text query and a vector");
+        const fusion = await lancedb.rerankers.RRFReranker.create();
+        let q = this.applyVectorKnobs(onColumn(t.query().fullTextSearch(params.query).nearestTo(vector as never)), params)
+          .rerank(fusion)
+          .limit(candidatePool);
+        if (params.where) q = q.where(params.where);
+        if (params.columns?.length) q = q.select(params.columns);
+        records = (await q.toArray()) as Array<Record<string, unknown>>;
+      }
+
+      let scoreKey = this.nativeScoreColumn(records, baseCols);
+      let finalRecords = records;
+
+      if (params.rerankerProfile && params.query && records.length > 0) {
+        const textCol = params.rerankTextColumn ?? this.guessTextColumn(baseCols, records, params.columns);
+        const documents = records.map((r) => this.documentText(r, textCol, baseCols).slice(0, LanceDbAdapter.RERANK_DOC_MAX_CHARS));
+        const scored = await rerank(params.rerankerProfile, params.query, documents, params.rerankerOptions);
+        finalRecords = scored
+          .map(({ index, relevanceScore }) => ({ ...records[index], _rerank_score: relevanceScore }))
+          .sort((a, b) => (b._rerank_score as number) - (a._rerank_score as number));
+        scoreKey = "_rerank_score";
+      } else if (scoreKey) {
+        const ascending = this.isAscendingScore(scoreKey);
+        finalRecords = [...records].sort((a, b) =>
+          ascending ? (a[scoreKey!] as number) - (b[scoreKey!] as number) : (b[scoreKey!] as number) - (a[scoreKey!] as number),
         );
       }
-      vector = await embedQuery(params.embeddingProfile, params.query);
-    }
-    if (vector) {
-      this.assertVectorDimension(vector, baseCols, params.table, params.embeddingProfile?.model, params.vectorColumn);
-    }
 
-    // Traces: BASED-LANCE-VECTOR-COLUMN — without .column(), LanceDB picks the vector column itself
-    // and a table with two embeddings is only reachable by whichever one it happens to pick.
-    const onColumn = (q: lancedb.VectorQuery): lancedb.VectorQuery =>
-      params.vectorColumn ? q.column(params.vectorColumn) : q;
+      finalRecords = this.applyScoreThresholds(finalRecords, scoreKey, params.minScore, params.maxScoreGapFromTop);
+      finalRecords = finalRecords.slice(0, keepSize);
 
-    let records: Array<Record<string, unknown>>;
-    if (params.mode === "vector") {
-      if (!vector) throw new Error("vector search needs a query vector or a text query");
-      let q = this.applyVectorKnobs(onColumn(t.vectorSearch(vector as never)).limit(candidatePool), params);
-      if (params.where) q = q.where(params.where);
-      if (params.columns?.length) q = q.select(params.columns);
-      records = (await q.toArray()) as Array<Record<string, unknown>>;
-    } else if (params.mode === "text") {
-      if (!params.query) throw new Error("text search needs a query");
-      let q = t.query().fullTextSearch(params.query).limit(candidatePool);
-      if (params.where) q = q.where(params.where);
-      if (params.columns?.length) q = q.select(params.columns);
-      records = (await q.toArray()) as Array<Record<string, unknown>>;
-    } else {
-      if (!params.query || !vector) throw new Error("hybrid search needs both a text query and a vector");
-      const fusion = await lancedb.rerankers.RRFReranker.create();
-      let q = this.applyVectorKnobs(onColumn(t.query().fullTextSearch(params.query).nearestTo(vector as never)), params)
-        .rerank(fusion)
-        .limit(candidatePool);
-      if (params.where) q = q.where(params.where);
-      if (params.columns?.length) q = q.select(params.columns);
-      records = (await q.toArray()) as Array<Record<string, unknown>>;
-    }
-
-    let scoreKey = this.nativeScoreColumn(records, baseCols);
-    let finalRecords = records;
-
-    if (params.rerankerProfile && params.query && records.length > 0) {
-      const textCol = params.rerankTextColumn ?? this.guessTextColumn(baseCols, records, params.columns);
-      const documents = records.map((r) => this.documentText(r, textCol, baseCols).slice(0, LanceDbAdapter.RERANK_DOC_MAX_CHARS));
-      const scored = await rerank(params.rerankerProfile, params.query, documents, params.rerankerOptions);
-      finalRecords = scored
-        .map(({ index, relevanceScore }) => ({ ...records[index], _rerank_score: relevanceScore }))
-        .sort((a, b) => (b._rerank_score as number) - (a._rerank_score as number));
-      scoreKey = "_rerank_score";
-    } else if (scoreKey) {
-      const ascending = this.isAscendingScore(scoreKey);
-      finalRecords = [...records].sort((a, b) =>
-        ascending ? (a[scoreKey!] as number) - (b[scoreKey!] as number) : (b[scoreKey!] as number) - (a[scoreKey!] as number),
-      );
-    }
-
-    finalRecords = this.applyScoreThresholds(finalRecords, scoreKey, params.minScore, params.maxScoreGapFromTop);
-    finalRecords = finalRecords.slice(0, keepSize);
-
-    const { columns, order } = this.searchColumns(finalRecords, baseCols);
-    const vectorNames = new Set(baseCols.filter((c) => c.isVector).map((c) => c.name));
-    const rows = finalRecords.map((rec) => order.map((name) => serializeLanceValue(rec[name], vectorNames.has(name))));
-    return { columns, rows };
+      const { columns, order } = this.searchColumns(finalRecords, baseCols);
+      const vectorNames = new Set(baseCols.filter((c) => c.isVector).map((c) => c.name));
+      const rows = finalRecords.map((rec) => order.map((name) => serializeLanceValue(rec[name], vectorNames.has(name))));
+      return { columns, rows };
+    });
   }
 
   // Traces: BASED-LANCE-SQL — local connections run real SQL through the embedded DuckDB bridge;
