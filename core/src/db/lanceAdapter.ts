@@ -712,7 +712,7 @@ export class LanceDbAdapter implements DatabaseAdapter {
   }
 
   // Traces: BASED-LANCE-SEARCH-KNOBS — chain the SDK's vector-query tuning knobs onto a VectorQuery.
-  // Applied in the vector branch and the hybrid branch (after .nearestTo, before the RRF .rerank).
+  // Applied in the vector branch and the hybrid branch (after .nearestTo).
   private applyVectorKnobs(q: lancedb.VectorQuery, p: LanceSearchParams): lancedb.VectorQuery {
     if (p.distanceType != null) q = q.distanceType(p.distanceType);
     if (p.nprobes != null) q = q.nprobes(p.nprobes);
@@ -780,8 +780,7 @@ export class LanceDbAdapter implements DatabaseAdapter {
   // The pipeline order, in one place — every search tool's description repeats it verbatim:
   //   probe (nprobes/ef) → prefilter (where, unless postfilter) → candidatePool → rerank
   //   (rerankTopN) → threshold (minScore/maxScoreGapFromTop) → k
-  // RRFReranker (hybrid mode) is only LanceDB's internal vector+FTS fusion plumbing here — never the
-  // user-configured reranker profile.
+  // Hybrid mode uses LanceDB's built-in vector+FTS fusion, never the user-configured reranker profile.
   async search(params: LanceSearchParams): Promise<SearchRows> {
     if (params.mode === "text") {
       const used = LanceDbAdapter.VECTOR_KNOB_KEYS.filter((k) => params[k] != null && params[k] !== false);
@@ -831,9 +830,10 @@ export class LanceDbAdapter implements DatabaseAdapter {
         records = (await q.toArray()) as Array<Record<string, unknown>>;
       } else {
         if (!params.query || !vector) throw new Error("hybrid search needs both a text query and a vector");
-        const fusion = await lancedb.rerankers.RRFReranker.create();
+        // LanceDB fuses the vector and FTS results itself (reciprocal rank, `_relevance_score`).
+        // An explicit RRFReranker round-trips the batches through JS Arrow, which fails on an
+        // all-null Boolean column (Slack `upload`, Linear `trashed`).
         let q = this.applyVectorKnobs(onColumn(t.query().fullTextSearch(params.query).nearestTo(vector as never)), params)
-          .rerank(fusion)
           .limit(candidatePool);
         if (params.where) q = q.where(params.where);
         if (params.columns?.length) q = q.select(params.columns);
