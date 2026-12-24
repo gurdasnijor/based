@@ -15,6 +15,13 @@ function isSequence(v: unknown): v is Iterable<unknown> {
   return typeof v === "object" && v !== null && typeof (v as Record<symbol, unknown>)[Symbol.iterator] === "function";
 }
 
+/** JSON for a nested value. Arrow hands 64-bit integers back as BigInt, which JSON.stringify rejects. */
+function nestedJson(v: unknown): string {
+  return JSON.stringify(v, (_key, x) =>
+    typeof x === "bigint" ? (Number.isSafeInteger(Number(x)) ? Number(x) : x.toString()) : x,
+  );
+}
+
 export function serializeLanceValue(v: unknown, isVector: boolean): WireValue {
   if (v === null || v === undefined) return null;
   if (isVector && isSequence(v)) {
@@ -24,14 +31,14 @@ export function serializeLanceValue(v: unknown, isVector: boolean): WireValue {
   // A non-vector sequence or a nested struct → compact JSON summary (serializeValue would flatten it).
   if (isSequence(v)) {
     try {
-      return JSON.stringify(Array.from(v as Iterable<unknown>));
+      return nestedJson(Array.from(v as Iterable<unknown>));
     } catch {
       return "[unrenderable]";
     }
   }
   if (typeof v === "object" && !(v instanceof Date) && !(v instanceof Uint8Array)) {
     try {
-      return JSON.stringify(v);
+      return nestedJson(v);
     } catch {
       return "[unrenderable]";
     }

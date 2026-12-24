@@ -1,6 +1,6 @@
 // Traces: BASED-VALUE-SAFETY
 import { describe, expect, test } from "bun:test";
-import { serializeValue, formatSqlDate } from "@based/core";
+import { serializeValue, serializeLanceValue, formatSqlDate } from "@based/core";
 
 describe("BASED-VALUE-SAFETY: safe cell serialization", () => {
   test("SQL NULL → wire null; string 'null' stays a string", () => {
@@ -29,5 +29,14 @@ describe("BASED-VALUE-SAFETY: safe cell serialization", () => {
     expect(serializeValue(42.5)).toBe(42.5);
     expect(serializeValue(true)).toBe(true);
     expect(serializeValue(10n)).toBe("10");
+  });
+});
+
+describe("BASED-LANCE-WIRE: nested 64-bit integers", () => {
+  test("a list or struct holding BigInt renders as JSON, not [unrenderable]", () => {
+    expect(serializeLanceValue([10n, 20n, 30n, 40n], false)).toBe("[10,20,30,40]");
+    expect(serializeLanceValue({ position: 4096n, size: 9007199254740993n }, false)).toBe(
+      '{"position":4096,"size":"9007199254740993"}',
+    );
   });
 });
