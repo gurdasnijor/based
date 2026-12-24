@@ -12,6 +12,8 @@ Set `BASED_TOKEN` in the server environment before starting. Open the server URL
 
 To browse a namespaced Lance catalog set `BASED_LANCE_URI=s3://your-bucket` and provide read-only S3 credentials in the server environment. For R2, set `AWS_ENDPOINT_URL` to the account's S3 endpoint, `AWS_REGION=auto`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. A saved connection named **Vault** appears on startup. Connect to it and open a table under its namespace. Browsing, row counts and Lance search run against the original tables. The catalog has no DuckDB SQL tab or table creation.
 
+To browse more catalogs, list them in `BASED_LANCE_CATALOGS` as comma-separated `Name=root` pairs, for example `Media=s3://media`. Each appears as its own saved connection and is read with the same server credentials.
+
 `BASED_DATA_DIR` controls the local SQLite workspace directory.
 
 For semantic search, set `BASED_EMBEDDING_BASE_URL` (an OpenAI-compatible v1 endpoint),

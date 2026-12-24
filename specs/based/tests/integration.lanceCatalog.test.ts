@@ -40,7 +40,12 @@ beforeAll(async () => {
   await table.createIndex("text", { config: lancedb.Index.fts() });
 });
 
+const second = mkdtempSync(join(tmpdir(), "based-lance-catalog-second-"));
+const previousCatalogs = process.env.BASED_LANCE_CATALOGS;
+
 afterAll(() => {
+  if (previousCatalogs === undefined) delete process.env.BASED_LANCE_CATALOGS;
+  else process.env.BASED_LANCE_CATALOGS = previousCatalogs;
   if (previousUri === undefined) delete process.env.BASED_LANCE_URI;
   else process.env.BASED_LANCE_URI = previousUri;
 });
@@ -67,6 +72,32 @@ describe("Lance catalog: kept table handles", () => {
       expect((await adapter.getTableColumns("notes", "docs")).map((c) => c.name)).toContain("extra");
     } finally {
       await adapter.disconnect();
+    }
+  }, 30_000);
+});
+
+describe("Lance catalog: more than one server root", () => {
+  test("a listed catalog's connection browses its own root; any other browses the first", async () => {
+    const writer = await lancedb.connectNamespace("dir", { root: second }, {});
+    await writer.createNamespace(["recast"]);
+    await writer.createTable("clips", [{ id: "a", box: [1n, 2n, 3n, 4n] }], ["recast"]);
+    process.env.BASED_LANCE_CATALOGS = `Media=${second}`;
+
+    const media = new LanceDbAdapter({ ...cfg, id: "server-catalog-media", database: "Media" }, () => null);
+    await media.connect();
+    try {
+      expect(await media.countRows("recast", "clips")).toBe(1);
+      await expect(media.countRows("notes", "docs")).rejects.toThrow();
+    } finally {
+      await media.disconnect();
+    }
+
+    const first = new LanceDbAdapter(cfg, () => null);
+    await first.connect();
+    try {
+      expect(await first.countRows("notes", "docs")).toBeGreaterThan(0);
+    } finally {
+      await first.disconnect();
     }
   }, 30_000);
 });

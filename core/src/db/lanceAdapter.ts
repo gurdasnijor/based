@@ -13,6 +13,7 @@ import { settingStr } from "./connectionSettings";
 import { DUCKDB_DIALECT, type SqlDialect } from "./dialect";
 import type { SecretProvider } from "./entra";
 import { DEFAULT_ROW_CAP } from "./rowcap";
+import { catalogRoot } from "./lanceCatalogs";
 import { serializeLanceValue } from "./lanceSerialize";
 import { buildLanceSchema, type LanceColumnSpec } from "./lanceSchema";
 import { LanceSqlBridge } from "./lanceSql";
@@ -153,8 +154,7 @@ export class LanceDbAdapter implements DatabaseAdapter {
     this.emitStatus("connecting");
     try {
       if (this.isCatalog()) {
-        const root = process.env.BASED_LANCE_URI;
-        if (!root) throw new Error("Set BASED_LANCE_URI on the server to browse a directory catalog.");
+        const root = catalogRoot(this.cfg.id);
         // Each table keeps one handle (withTable), and the shared session gives every handle the same
         // caches, so a table's index is read from object storage once rather than per handle.
         const session = new lancedb.Session(CATALOG_INDEX_CACHE_BYTES, CATALOG_METADATA_CACHE_BYTES);
